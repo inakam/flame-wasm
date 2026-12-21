@@ -3,7 +3,13 @@ export interface EmscriptenFlameModule {
   _free(ptr: number): void;
   _flame_version(): number;
   _flame_flush_buffer_size(): number;
-  _flame_encoder_create(sampleRate: number, numChannels: number, bitrateKbps: number, mode: number): number;
+  _flame_encoder_create(
+    sampleRate: number,
+    numChannels: number,
+    bitrateKbps: number,
+    mode: number,
+    resetFrame: number,
+  ): number;
   _flame_encoder_encode_int16(
     enc: number,
     leftPtr: number,
