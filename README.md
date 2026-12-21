@@ -63,17 +63,31 @@ For long audio files stored on disk or in OPFS, `encodeInt16SourceParallel` / `e
 ```ts
 import { encodeInt16SourceParallel } from "flame-wasm";
 
+// 48 kHz, mono, 60 s raw 16-bit little-endian PCM (e.g. a File or Blob).
+// totalSamples is per channel (same as left.length, even for stereo).
+const sampleRate = 48_000;
+const totalSamples = sampleRate * 60;
+
+// Return sample range [start, end) with exact length `end - start`.
+// For stereo (channels: 2), return `{ left, right }`.
 const mp3 = await encodeInt16SourceParallel(
   totalSamples,
-  async (start, end) => ({ left: await readPcmSlice(start, end) }),
+  async (start, end) => {
+    const byteStart = start * Int16Array.BYTES_PER_ELEMENT;
+    const byteEnd = end * Int16Array.BYTES_PER_ELEMENT;
+    const buffer = await pcmFile.slice(byteStart, byteEnd).arrayBuffer();
+    return { left: new Int16Array(buffer) };
+  },
   {
-    sampleRate: 48000,
+    sampleRate,
     channels: 1,
     bitrateKbps: 64,
     onProgress: ({ ratio }) => console.log(`${Math.round(ratio * 100)}%`),
   },
 );
 ```
+
+Up to `concurrency` reads may run in parallel, and requested ranges include preroll/postroll overlap around segment boundaries. If the returned array length does not match `end - start`, a `RangeError` is thrown.
 
 When encoding multiple files, use `createFlamePool` to reuse workers across encodes:
 
