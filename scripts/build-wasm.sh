@@ -18,11 +18,13 @@ if [ ! -f "$LAME_SRC/configure" ]; then
 fi
 
 cp -R "$LAME_SRC" "$BUILD_DIR/lame"
+cp "$ROOT/c/wasm_neon_shim.h" "$BUILD_DIR/lame/libmp3lame/"
 cd "$BUILD_DIR/lame"
+patch -p1 < "$ROOT/patches/flame-wasm-simd128.patch"
 chmod +x configure config.guess config.sub install-sh missing depcomp compile
 
-# Clang の vector_size(16) パスを WASM SIMD128 へ落としつつ、-Os -flto と emmalloc でサイズと速度を両立する
-CFLAGS="-Os -flto -msimd128" \
+# ARM NEON 最適化パスを wasm_neon_shim.h / WASM SIMD128 へ落としつつ -O3 -flto で最大スループットを得る
+CFLAGS="-O3 -flto -msimd128" \
 emconfigure ./configure \
   --host=wasm32-unknown-none \
   --disable-shared \
@@ -39,7 +41,7 @@ emmake make -j"$NCPU" -C libmp3lame
 mkdir -p "$OUT_DIR"
 
 emcc \
-  -Os \
+  -O3 \
   -flto \
   -msimd128 \
   -I"$BUILD_DIR/lame/include" \

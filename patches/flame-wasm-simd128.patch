@@ -1,0 +1,293 @@
+--- a/libmp3lame/flame_quant.h
++++ b/libmp3lame/flame_quant.h
+@@ -75,6 +75,9 @@
+ #define FQ_NEON 1
+ #define FQ_A64 1
+ #define FQV static inline __attribute__((always_inline, unused))
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+ typedef float float32x4_t __attribute__((vector_size(16)));
+ typedef int32_t int32x4_t __attribute__((vector_size(16)));
+ typedef uint32_t uint32x4_t __attribute__((vector_size(16)));
+@@ -152,6 +155,19 @@
+ FQV_CMP(vcltq_s32, int32x4_t, <)
+ FQV_CMP(vceqq_s32, int32x4_t, ==)
+ /* the bits of a where the mask is set and of b where it is clear */
++#ifdef __wasm_simd128__
++FQV float32x4_t vbslq_f32(uint32x4_t m, float32x4_t a, float32x4_t b) { return (float32x4_t) wasm_v128_bitselect((v128_t) a, (v128_t) b, (v128_t) m); }
++FQV int32x4_t vbslq_s32(uint32x4_t m, int32x4_t a, int32x4_t b) { return (int32x4_t) wasm_v128_bitselect((v128_t) a, (v128_t) b, (v128_t) m); }
++FQV uint32x4_t vbslq_u32(uint32x4_t m, uint32x4_t a, uint32x4_t b) { return (uint32x4_t) wasm_v128_bitselect((v128_t) a, (v128_t) b, (v128_t) m); }
++FQV uint8x8_t vbsl_u8(uint8x8_t m, uint8x8_t a, uint8x8_t b) { return (a & m) | (b & ~m); }
++FQV float32x4_t vminq_f32(float32x4_t a, float32x4_t b) { return (float32x4_t) wasm_f32x4_pmin((v128_t) b, (v128_t) a); }
++FQV float32x4_t vmaxq_f32(float32x4_t a, float32x4_t b) { return (float32x4_t) wasm_f32x4_pmax((v128_t) b, (v128_t) a); }
++FQV int32x4_t vminq_s32(int32x4_t a, int32x4_t b) { return (int32x4_t) wasm_i32x4_min((v128_t) a, (v128_t) b); }
++FQV int32x4_t vmaxq_s32(int32x4_t a, int32x4_t b) { return (int32x4_t) wasm_i32x4_max((v128_t) a, (v128_t) b); }
++FQV uint32x4_t vmaxq_u32(uint32x4_t a, uint32x4_t b) { return (uint32x4_t) wasm_u32x4_max((v128_t) a, (v128_t) b); }
++FQV float32x4_t vabsq_f32(float32x4_t a) { return (float32x4_t) wasm_f32x4_abs((v128_t) a); }
++FQV float32x4_t vsqrtq_f32(float32x4_t a) { return (float32x4_t) wasm_f32x4_sqrt((v128_t) a); }
++#else
+ FQV float32x4_t vbslq_f32(uint32x4_t m, float32x4_t a, float32x4_t b) { return (float32x4_t) (((uint32x4_t) a & m) | ((uint32x4_t) b & ~m)); }
+ FQV int32x4_t vbslq_s32(uint32x4_t m, int32x4_t a, int32x4_t b) { return (int32x4_t) (((uint32x4_t) a & m) | ((uint32x4_t) b & ~m)); }
+ FQV uint32x4_t vbslq_u32(uint32x4_t m, uint32x4_t a, uint32x4_t b) { return (a & m) | (b & ~m); }
+@@ -163,6 +179,7 @@
+ FQV uint32x4_t vmaxq_u32(uint32x4_t a, uint32x4_t b) { return vbslq_u32((uint32x4_t) (a > b), a, b); }
+ FQV float32x4_t vabsq_f32(float32x4_t a) { return (float32x4_t) ((uint32x4_t) a & vdupq_n_u32(0x7fffffffu)); }
+ FQV float32x4_t vsqrtq_f32(float32x4_t a) { return (float32x4_t) { sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3]) }; }
++#endif
+ 
+ #define FQV_CAST(name, to, from) FQV to name(from a) { return (to) a; }
+ FQV_CAST(vreinterpretq_s32_u32, int32x4_t, uint32x4_t)
+@@ -209,6 +226,10 @@
+ FQV float32x4_t vcvtq_f32_u32(uint32x4_t a) { return __builtin_convertvector(a, float32x4_t); }
+ /* To an integer, towards zero. NEON saturates what does not fit and C leaves it undefined, so
+    the value is brought in range first; all the code below converts is far inside it. */
++#ifdef __wasm_simd128__
++FQV int32x4_t vcvtq_s32_f32(float32x4_t a) { return (int32x4_t) wasm_i32x4_trunc_sat_f32x4((v128_t) a); }
++FQV uint32x4_t vcvtq_u32_f32(float32x4_t a) { return (uint32x4_t) wasm_u32x4_trunc_sat_f32x4((v128_t) a); }
++#else
+ FQV int32x4_t vcvtq_s32_f32(float32x4_t a)
+ {
+     float32x4_t const hi = vdupq_n_f32(2147483520.0f), lo = vdupq_n_f32(-2147483648.0f);
+@@ -221,10 +242,36 @@
+     int32x4_t const r = __builtin_convertvector(vmaxq_f32(vminq_f32(a, hi), vdupq_n_f32(0.0f)), int32x4_t);
+     return vbslq_u32((uint32x4_t) (a > hi), vdupq_n_u32(0xffffffffu), (uint32x4_t) r);
+ }
++#endif
+ 
+ /* four table entries of 32 bits, looked up by four small integers. NEON does it with byte
+    lookups in the 64 bytes of the table that it holds in registers; here the table stays in
+    memory. An index past the 16 entries gives 0, as the byte lookups do. */
++#ifdef __wasm_simd128__
++typedef struct { v128_t v[4]; } uint8x16x4_t;
++FQV uint8x16x4_t vld1q_u8_x4(const uint8_t *p)
++{
++    uint8x16x4_t t;
++    t.v[0] = wasm_v128_load(p);
++    t.v[1] = wasm_v128_load(p + 16);
++    t.v[2] = wasm_v128_load(p + 32);
++    t.v[3] = wasm_v128_load(p + 48);
++    return t;
++}
++typedef uint8x16_t fq_tbl_idx_t;
++#define FQ_TBL_IDX(q, vdup, vadd) \
++    ((uint8x16_t) wasm_v128_or(wasm_i8x16_swizzle((v128_t) vshlq_n_u32((q), 2), (v128_t) (vdup)), (v128_t) (vadd)))
++FQV float32x4_t fqv_tbl_f32(uint8x16x4_t t, uint8x16_t idx)
++{
++    v128_t const i = (v128_t) idx;
++    v128_t const r0 = wasm_i8x16_swizzle(t.v[0], i);
++    v128_t const r1 = wasm_i8x16_swizzle(t.v[1], wasm_i8x16_sub(i, wasm_i8x16_splat(16)));
++    v128_t const r2 = wasm_i8x16_swizzle(t.v[2], wasm_i8x16_sub(i, wasm_i8x16_splat(32)));
++    v128_t const r3 = wasm_i8x16_swizzle(t.v[3], wasm_i8x16_sub(i, wasm_i8x16_splat(48)));
++    return (float32x4_t) wasm_v128_or(wasm_v128_or(r0, r1), wasm_v128_or(r2, r3));
++}
++#define FQ_TBL_F32(t, idx) fqv_tbl_f32((t), (idx))
++#else
+ typedef struct { const float *p; } uint8x16x4_t;
+ FQV uint8x16x4_t vld1q_u8_x4(const uint8_t *p) { uint8x16x4_t t; t.p = (const float *) (const void *) p; return t; }
+ typedef uint32x4_t fq_tbl_idx_t;
+@@ -233,6 +280,7 @@
+ FQV float32x4_t fqv_tbl_f32(uint8x16x4_t t, uint32x4_t i) { return (float32x4_t) { fqv_tbl1(t.p, i[0]), fqv_tbl1(t.p, i[1]), fqv_tbl1(t.p, i[2]), fqv_tbl1(t.p, i[3]) }; }
+ #define FQ_TBL_F32(t, idx) fqv_tbl_f32((t), (idx))
+ #endif
++#endif
+ 
+ 
+ #define FQ_NS 64             /* quantizer steps kept per band */
+--- a/libmp3lame/psymodel.c
++++ b/libmp3lame/psymodel.c
+@@ -119,6 +119,9 @@
+ #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+ #include <arm_neon.h>
+ #define PSY_NEON 1
++#elif defined(__wasm_simd128__)
++#include "wasm_neon_shim.h"
++#define PSY_NEON 1
+ #endif
+ 
+ #include "lame.h"
+@@ -368,7 +371,7 @@
+     int     i;
+     if (lo <= 0.0f)
+         return hi;
+-#if defined(PSY_NEON) && defined(__aarch64__)
++#if defined(PSY_NEON) && (defined(__aarch64__) || defined(__wasm_simd128__))
+     {
+         static const float t0[4] = { 1.15478198f, 1.33352143f, 1.53992653f, 1.77827941f };
+         static const float t1[4] = { 2.05352503f, 2.37137371f, 2.73841963f, 3.16227766f };
+@@ -1292,7 +1295,7 @@
+  * the mapping to scalefactor bands, in L3psycho_anal_vbr(), where the
+  * position of the attack in the granule is known.
+  */
+-#if !(defined(PSY_NEON) && defined(__aarch64__))
++#if !(defined(PSY_NEON) && (defined(__aarch64__) || defined(__wasm_simd128__)))
+ static void
+ vbrpsy_compute_masking_s(lame_internal_flags * gfc, const FLOAT(*fftenergy_s)[HBLKSIZE_s],
+                          FLOAT * eb, FLOAT * thr, int chn, int sblock)
+@@ -1508,7 +1511,7 @@
+     return vbslq_f32(add_m, vaddq_f32(m1, m2), hi);
+ }
+ 
+-#ifdef __aarch64__
++#if defined(__aarch64__) || defined(__wasm_simd128__)
+ static inline float32x4_t
+ vbrpsy_mask_add_near_v4(float32x4_t m1, float32x4_t m2)
+ {
+@@ -1614,7 +1617,7 @@
+                 ++k, ++kk;
+             }
+             if (kk <= lim2) {
+-#ifdef __aarch64__
++#if defined(__aarch64__) || defined(__wasm_simd128__)
+                 int32x4_t const vdelta = vld1q_s32(delta);
+                 while (kk <= lim2) {
+                     float32x4_t const m2 = vmulq_f32(vdupq_n_f32(gdl->s3[k]), vld1q_f32(eb_tab4[kk]));
+@@ -1686,7 +1689,7 @@
+     }
+ }
+ 
+-#ifdef __aarch64__
++#if defined(__aarch64__) || defined(__wasm_simd128__)
+ /* 3-subblock-parallel short-block masking convolution for 1 channel:
+    all 3 subblocks share identical gds->s3ind[b][0..1] and gds->s3[j], so
+    both far and near mask_add run all 3 subblocks simultaneously in NEON. */
+@@ -2158,7 +2161,7 @@
+     /* SHORT BLOCKS CASE */
+     {
+         int const force_short_block_calc = gfc->cd_psy->force_short_block_calc;
+-#if defined(PSY_NEON) && defined(__aarch64__)
++#if defined(PSY_NEON) && (defined(__aarch64__) || defined(__wasm_simd128__))
+         FLOAT   eb_s3[4][3][CBANDS], thr_s3[4][3][CBANDS];
+         for (chn = 0; chn < n_chn_psy; ++chn) {
+             int const ch01 = chn & 0x01;
+--- a/libmp3lame/newmdct.c
++++ b/libmp3lame/newmdct.c
+@@ -44,6 +44,9 @@
+ #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+ #include <arm_neon.h>
+ #define MDCT_NEON 1
++#elif defined(__wasm_simd128__)
++#include "wasm_neon_shim.h"
++#define MDCT_NEON 1
+ #endif
+ 
+ 
+@@ -1055,7 +1058,7 @@
+ }
+ 
+ 
+-#if defined(MDCT_NEON) && defined(__aarch64__)
++#if defined(MDCT_NEON) && (defined(__aarch64__) || defined(__wasm_simd128__))
+ /* 4-band-parallel NEON 18-point long MDCT (100% equivalent to 4x mdct_long) */
+ static inline void
+ mdct_long_4(FLOAT * out0, FLOAT * out1, FLOAT * out2, FLOAT * out3, const float32x4_t in[18])
+@@ -1198,7 +1201,7 @@
+              * Perform imdct of 18 previous subband samples
+              * + 18 current subband samples
+              */
+-#if defined(MDCT_NEON) && defined(__aarch64__)
++#if defined(MDCT_NEON) && (defined(__aarch64__) || defined(__wasm_simd128__))
+             if (!gi->granule.mixed_block_flag && gi->granule.block_type != SHORT_TYPE) {
+                 int const type = gi->granule.block_type;
+                 FLOAT const *const sb0_base = esv->sb_sample[ch][gr][0];
+--- a/libmp3lame/fft.c
++++ b/libmp3lame/fft.c
+@@ -52,8 +52,12 @@
+ #include "fft_pvt.h"
+ 
+ #include "vector/lame_intrin.h"
+-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__wasm_simd128__)
++#if defined(__wasm_simd128__)
++#include "wasm_neon_shim.h"
++#else
+ #include <arm_neon.h>
++#endif
+ 
+ static inline float32x4_t
+ fht_rev4(float32x4_t v)
+@@ -337,7 +341,7 @@
+     int     jj = BLKSIZE / 8 - 1;
+     x += BLKSIZE / 2;
+ 
+-#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && defined(__aarch64__)
++#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && defined(__aarch64__) || defined(__wasm_simd128__)
+     do {
+         float32x2_t a, b, c, d, f0, f1, f2, f3, r0, r1, r2, r3;
+         i = rv_tbl[jj];
+@@ -401,7 +405,7 @@
+     for (i = 0; i < BLKSIZE_s / 2; i++)
+         gfc->cd_psy->window_s[i] = 0.5 * (1.0 - cos(2.0 * PI * (i + 0.5) / BLKSIZE_s));
+ 
+-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__wasm_simd128__)
+     gfc->fft_fht = fht_NEON;
+ #else
+     gfc->fft_fht = fht;
+--- a/libmp3lame/quantize.c
++++ b/libmp3lame/quantize.c
+@@ -48,6 +48,8 @@
+ #endif
+ #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+ #include <arm_neon.h>
++#elif defined(__wasm_simd128__)
++#include <wasm_simd128.h>
+ #endif
+ 
+ 
+@@ -78,7 +80,43 @@
+  *
+  ************************************************************************/
+ 
+-#if !defined(__ARM_NEON) && !defined(__ARM_NEON__)
++#if defined(__wasm_simd128__)
++static void
++init_xrpow_core_wasm(gr_info * const cod_info, FLOAT xrpow[SAMPLES_PER_GRANULE], int upper, FLOAT * sum)
++{
++    const float *restrict xr = cod_info->granule.xr;
++    float  *restrict xp = xrpow;
++    int     i = 0, n = upper + 1;
++    v128_t  vsum = wasm_f32x4_splat(0.0f);
++    v128_t  vmax = wasm_f32x4_splat(cod_info->quant.xrpow_max);
++    float   sacc, xrmax;
++    for (; i + 4 <= n; i += 4) {
++        v128_t const ax = wasm_f32x4_abs(wasm_v128_load(xr + i));
++        v128_t const r = wasm_f32x4_sqrt(wasm_f32x4_mul(ax, wasm_f32x4_sqrt(ax)));
++        vsum = wasm_f32x4_add(vsum, ax);
++        vmax = wasm_f32x4_pmax(vmax, r);
++        wasm_v128_store(xp + i, r);
++    }
++    {
++        v128_t const s1 = wasm_f32x4_add(vsum, wasm_i32x4_shuffle(vsum, vsum, 2, 3, 0, 1));
++        v128_t const s2 = wasm_f32x4_add(s1, wasm_i32x4_shuffle(s1, s1, 1, 0, 3, 2));
++        v128_t const m1 = wasm_f32x4_pmax(wasm_i32x4_shuffle(vmax, vmax, 2, 3, 0, 1), vmax);
++        v128_t const m2 = wasm_f32x4_pmax(wasm_i32x4_shuffle(m1, m1, 1, 0, 3, 2), m1);
++        sacc = wasm_f32x4_extract_lane(s2, 0);
++        xrmax = wasm_f32x4_extract_lane(m2, 0);
++    }
++    for (; i < n; ++i) {
++        float const tmp = fabsf(xr[i]);
++        float const r = sqrtf(tmp * sqrtf(tmp));
++        sacc += tmp;
++        xp[i] = r;
++        if (r > xrmax)
++            xrmax = r;
++    }
++    *sum = sacc;
++    cod_info->quant.xrpow_max = xrmax;
++}
++#elif !defined(__ARM_NEON) && !defined(__ARM_NEON__)
+ static void
+ init_xrpow_core_c(gr_info * const cod_info, FLOAT xrpow[SAMPLES_PER_GRANULE], int upper, FLOAT * sum)
+ {
+@@ -134,7 +172,9 @@
+ void
+ init_xrpow_core_init(lame_internal_flags * const gfc)
+ {
+-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#if defined(__wasm_simd128__)
++    gfc->init_xrpow_core = init_xrpow_core_wasm;
++#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+     gfc->init_xrpow_core = init_xrpow_core_neon;
+ #else
+     gfc->init_xrpow_core = init_xrpow_core_c;
