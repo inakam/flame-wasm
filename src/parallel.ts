@@ -2,9 +2,20 @@ import type { FlameEncoderOptions } from "./index.js";
 import { concatChunks, planSegments } from "./segments.js";
 import type { WorkerEncodeRequest, WorkerEncodeResponse } from "./worker.js";
 
+export type FlameConcurrency = number | "auto";
+
 export interface FlamePoolOptions {
-  /** 並列実行する Worker 数 (デフォルト: 利用可能な論理コア数、最大 8) */
-  concurrency?: number;
+  /** 並列実行する Worker 数の上限 ("auto" で論理コア数を自動検出・最大 8、デフォルト: "auto") */
+  concurrency?: FlameConcurrency;
+  /** 独立配置した flame.wasm の URL */
+  wasmUrl?: string | URL;
+  /** 独立配置した worker.js の URL */
+  workerUrl?: string | URL;
+}
+
+export interface ParallelEncodeOptions extends FlameEncoderOptions {
+  /** 並列実行する Worker 数の上限 ("auto" で論理コア数を自動検出・最大 8、デフォルト: "auto") */
+  concurrency?: FlameConcurrency;
   /** 独立配置した flame.wasm の URL */
   wasmUrl?: string | URL;
   /** 独立配置した worker.js の URL */
@@ -44,6 +55,16 @@ async function detectDefaultConcurrency(): Promise<number> {
     return Math.max(1, Math.min(8, os.availableParallelism()));
   }
   return 1;
+}
+
+async function resolveConcurrency(concurrency: FlameConcurrency | undefined): Promise<number> {
+  if (concurrency === undefined || concurrency === "auto") {
+    return detectDefaultConcurrency();
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError(`concurrency は 1 以上の整数である必要があります (concurrency=${concurrency})`);
+  }
+  return concurrency;
 }
 
 async function spawnWorker(workerUrl: URL): Promise<WorkerHandle> {
@@ -116,25 +137,26 @@ function validatePoolEncodeInput(
 
 export class FlamePool {
   readonly concurrency: number;
+  readonly #workerUrl: URL;
   readonly #wasmUrl: string | undefined;
-  readonly #slots: WorkerSlot[];
+  readonly #slots: WorkerSlot[] = [];
   readonly #queue: PendingTask[] = [];
   #nextRequestId = 1;
   #closed = false;
+  #spawnChain: Promise<void> = Promise.resolve();
+  #closePromise: Promise<void> | null = null;
 
-  constructor(handles: readonly WorkerHandle[], wasmUrl: string | undefined) {
-    this.concurrency = handles.length;
+  constructor(concurrency: number, workerUrl: URL, wasmUrl: string | undefined) {
+    this.concurrency = concurrency;
+    this.#workerUrl = workerUrl;
     this.#wasmUrl = wasmUrl;
-    this.#slots = handles.map((handle) => {
-      const slot: WorkerSlot = { handle, current: null, failed: false };
-      handle.onMessage((response) => {
-        this.#onWorkerResponse(slot, response);
-      });
-      handle.onError((error) => {
-        this.#onWorkerError(slot, error);
-      });
-      return slot;
-    });
+  }
+
+  get activeWorkerCount(): number {
+    if (this.#closed) {
+      return 0;
+    }
+    return this.#aliveWorkerCount();
   }
 
   async encodeFloat32(
@@ -154,8 +176,8 @@ export class FlamePool {
   }
 
   async close(): Promise<void> {
-    if (this.#closed) {
-      return;
+    if (this.#closePromise) {
+      return this.#closePromise;
     }
     this.#closed = true;
 
@@ -172,11 +194,54 @@ export class FlamePool {
       }
     }
 
-    await Promise.all(this.#slots.map((slot) => slot.handle.terminate()));
+    this.#closePromise = (async () => {
+      await this.#spawnChain;
+      const slots = this.#slots.splice(0, this.#slots.length);
+      await Promise.all(slots.map((slot) => slot.handle.terminate()));
+    })();
+    return this.#closePromise;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
     await this.close();
+  }
+
+  #aliveWorkerCount(): number {
+    let count = 0;
+    for (const slot of this.#slots) {
+      if (!slot.failed) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  #ensureWorkers(targetCount: number): Promise<void> {
+    const needed = Math.min(this.concurrency, targetCount);
+    const run = async (): Promise<void> => {
+      if (this.#closed) {
+        throw new Error("FlamePool はすでに閉じられています");
+      }
+      while (this.#aliveWorkerCount() < needed) {
+        const handle = await spawnWorker(this.#workerUrl);
+        if (this.#closed) {
+          await handle.terminate();
+          throw new Error("FlamePool が閉じられたためエンコードを中断しました");
+        }
+        const slot: WorkerSlot = { handle, current: null, failed: false };
+        handle.onMessage((response) => {
+          this.#onWorkerResponse(slot, response);
+        });
+        handle.onError((error) => {
+          this.#onWorkerError(slot, error);
+        });
+        this.#slots.push(slot);
+      }
+    };
+
+    const next = this.#spawnChain.then(run, run);
+    this.#spawnChain = next.catch(() => {});
+    return next;
   }
 
   async #encode<T extends Float32Array | Int16Array>(
@@ -194,6 +259,11 @@ export class FlamePool {
     }
 
     const plans = planSegments(left.length, this.concurrency, options);
+    await this.#ensureWorkers(plans.length);
+    if (this.#closed) {
+      throw new Error("FlamePool が閉じられたためエンコードを中断しました");
+    }
+
     const segmentPromises = plans.map((plan) => {
       // slice() で独立した ArrayBuffer を作成し、呼び出し元の TypedArray が detach されないようにする
       const leftSlice = left.slice(plan.inputStartSample, plan.inputEndSample);
@@ -280,11 +350,7 @@ export class FlamePool {
 }
 
 export async function createFlamePool(options: FlamePoolOptions = {}): Promise<FlamePool> {
-  const concurrency = options.concurrency ?? (await detectDefaultConcurrency());
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new RangeError(`concurrency は 1 以上の整数である必要があります (concurrency=${concurrency})`);
-  }
-
+  const concurrency = await resolveConcurrency(options.concurrency);
   const workerUrl =
     options.workerUrl instanceof URL
       ? options.workerUrl
@@ -293,15 +359,46 @@ export async function createFlamePool(options: FlamePoolOptions = {}): Promise<F
         : new URL("./worker.js", import.meta.url);
   const wasmUrl = options.wasmUrl !== undefined ? String(options.wasmUrl) : undefined;
 
-  const handles: WorkerHandle[] = [];
-  try {
-    for (let i = 0; i < concurrency; i++) {
-      handles.push(await spawnWorker(workerUrl));
-    }
-  } catch (error) {
-    await Promise.all(handles.map((handle) => handle.terminate()));
-    throw error;
-  }
+  return new FlamePool(concurrency, workerUrl, wasmUrl);
+}
 
-  return new FlamePool(handles, wasmUrl);
+function splitParallelOptions(options: ParallelEncodeOptions): {
+  poolOptions: FlamePoolOptions;
+  encoderOptions: FlameEncoderOptions;
+} {
+  const { concurrency, wasmUrl, workerUrl, ...encoderOptions } = options;
+  const poolOptions: FlamePoolOptions = {
+    ...(concurrency !== undefined ? { concurrency } : {}),
+    ...(wasmUrl !== undefined ? { wasmUrl } : {}),
+    ...(workerUrl !== undefined ? { workerUrl } : {}),
+  };
+  return { poolOptions, encoderOptions };
+}
+
+export async function encodeFloat32Parallel(
+  left: Float32Array,
+  right: Float32Array | undefined,
+  options: ParallelEncodeOptions,
+): Promise<Uint8Array> {
+  const { poolOptions, encoderOptions } = splitParallelOptions(options);
+  const pool = await createFlamePool(poolOptions);
+  try {
+    return await pool.encodeFloat32(left, right, encoderOptions);
+  } finally {
+    await pool.close();
+  }
+}
+
+export async function encodeInt16Parallel(
+  left: Int16Array,
+  right: Int16Array | undefined,
+  options: ParallelEncodeOptions,
+): Promise<Uint8Array> {
+  const { poolOptions, encoderOptions } = splitParallelOptions(options);
+  const pool = await createFlamePool(poolOptions);
+  try {
+    return await pool.encodeInt16(left, right, encoderOptions);
+  } finally {
+    await pool.close();
+  }
 }
