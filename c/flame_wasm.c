@@ -38,8 +38,9 @@ FlameEncoder *flame_encoder_create(
     lame_set_mode(gfp, (MPEG_mode)mode);
     lame_set_VBR(gfp, vbr_off);
     lame_set_brate(gfp, bitrate_kbps);
-    /* ストリーミング先頭に不要な Xing/Info VBR ヘッダを書かず純粋な CBR フレームにする */
+    /* ストリーミング先頭に不要な Xing/Info VBR ヘッダや ID3 タグを書かず純粋な CBR フレームにする */
     lame_set_bWriteVbrTag(gfp, 0);
+    lame_set_write_id3tag_automatic(gfp, 0);
 
     if (lame_init_params(gfp) < 0) {
         lame_close(gfp);

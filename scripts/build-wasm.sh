@@ -21,14 +21,16 @@ cp -R "$LAME_SRC" "$BUILD_DIR/lame"
 cd "$BUILD_DIR/lame"
 chmod +x configure config.guess config.sub install-sh missing depcomp compile
 
-# Clang の vector_size(16) パスを WASM SIMD128 へ落とすため -msimd128 を有効にする
-CFLAGS="-O3 -msimd128" \
+# Clang の vector_size(16) パスを WASM SIMD128 へ落としつつ、-Os -flto と emmalloc でサイズと速度を両立する
+CFLAGS="-Os -flto -msimd128" \
 emconfigure ./configure \
   --host=wasm32-unknown-none \
   --disable-shared \
   --enable-static \
   --disable-frontend \
   --disable-decoder \
+  --disable-hardening \
+  --disable-analyzer-hooks \
   --disable-dependency-tracking
 
 NCPU="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
@@ -37,7 +39,8 @@ emmake make -j"$NCPU" -C libmp3lame
 mkdir -p "$OUT_DIR"
 
 emcc \
-  -O3 \
+  -Os \
+  -flto \
   -msimd128 \
   -I"$BUILD_DIR/lame/include" \
   "$ROOT/c/flame_wasm.c" \
@@ -49,6 +52,7 @@ emcc \
   -s INITIAL_MEMORY=16777216 \
   -s STACK_SIZE=1048576 \
   -s FILESYSTEM=0 \
+  -s MALLOC=emmalloc \
   -s EXPORTED_FUNCTIONS='["_malloc","_free","_flame_version","_flame_flush_buffer_size","_flame_encoder_create","_flame_encoder_encode_int16","_flame_encoder_encode_float","_flame_encoder_flush","_flame_encoder_destroy"]' \
   -s EXPORTED_RUNTIME_METHODS='["UTF8ToString","HEAP16","HEAPF32","HEAPU8"]' \
   -o "$OUT_DIR/flame.mjs"
