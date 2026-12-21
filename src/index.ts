@@ -1,4 +1,4 @@
-import type { CreateEmscriptenFlameModule, EmscriptenFlameModule } from "./wasm-types.js";
+import type { EmscriptenFlameModule } from "./wasm-types.js";
 
 export type FlameSampleRate = 32000 | 44100 | 48000;
 
@@ -299,14 +299,9 @@ export class Flame {
 }
 
 export async function loadFlame(options: LoadFlameOptions = {}): Promise<Flame> {
-  // テスト実行時（src/）とビルド後（dist/）の両方で dist/wasm/flame.mjs を解決する
-  const relPath = import.meta.url.includes("/src/") ? "../dist/wasm/flame.mjs" : "./wasm/flame.mjs";
-  const factoryUrl = new URL(relPath, import.meta.url);
-  const imported = (await import(/* @vite-ignore */ factoryUrl.href)) as {
-    default: CreateEmscriptenFlameModule;
-  };
+  const { default: createFlameModule } = await import("./wasm/flame.mjs");
   const wasmUrlStr = options.wasmUrl ? String(options.wasmUrl) : undefined;
-  const module = await imported.default(
+  const module = await createFlameModule(
     wasmUrlStr
       ? {
           locateFile: (path) => (path.endsWith(".wasm") ? wasmUrlStr : path),

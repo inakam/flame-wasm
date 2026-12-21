@@ -8,6 +8,24 @@
     "type": "git",
     "url": "https://github.com/inakam/flame-wasm.git"
   },
+  "homepage": "https://github.com/inakam/flame-wasm#readme",
+  "bugs": {
+    "url": "https://github.com/inakam/flame-wasm/issues"
+  },
+  "keywords": [
+    "flame",
+    "lame",
+    "mp3",
+    "encoder",
+    "wasm",
+    "webassembly",
+    "podcast",
+    "audio"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
