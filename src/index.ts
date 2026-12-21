@@ -1,3 +1,4 @@
+import { concatChunks } from "./segments.js";
 import type { EmscriptenFlameModule } from "./wasm-types.js";
 
 export type FlameSampleRate = 32000 | 44100 | 48000;
@@ -11,6 +12,7 @@ export interface FlameEncoderOptions {
   channels: 1 | 2;
   bitrateKbps: FlameBitrateKbps;
   mode?: FlameChannelMode;
+  resetFrame?: number;
 }
 
 export interface LoadFlameOptions {
@@ -37,18 +39,14 @@ function resolveMode(options: FlameEncoderOptions): FlameChannelMode {
   return options.channels === 1 ? "mono" : "joint_stereo";
 }
 
-function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const chunk of chunks) {
-    total += chunk.byteLength;
+function resolveResetFrame(resetFrame: number | undefined): number {
+  if (resetFrame === undefined) {
+    return 0;
   }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
+  if (!Number.isInteger(resetFrame) || resetFrame < 0) {
+    throw new RangeError(`resetFrame は 0 以上の整数である必要があります (resetFrame=${resetFrame})`);
   }
-  return merged;
+  return resetFrame;
 }
 
 export class FlameEncoder {
@@ -65,11 +63,13 @@ export class FlameEncoder {
 
   constructor(module: EmscriptenFlameModule, options: FlameEncoderOptions) {
     const mode = resolveMode(options);
+    const resetFrame = resolveResetFrame(options.resetFrame);
     const handle = module._flame_encoder_create(
       options.sampleRate,
       options.channels,
       options.bitrateKbps,
       MPEG_MODE_CODE[mode],
+      resetFrame,
     );
     if (handle === 0) {
       throw new Error(
@@ -310,3 +310,6 @@ export async function loadFlame(options: LoadFlameOptions = {}): Promise<Flame> 
   );
   return new Flame(module);
 }
+
+export { createFlamePool, FlamePool, type FlamePoolOptions } from "./parallel.js";
+export { planSegments, type SegmentPlan } from "./segments.js";

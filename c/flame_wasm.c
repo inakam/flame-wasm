@@ -22,9 +22,13 @@ FlameEncoder *flame_encoder_create(
     int sample_rate,
     int num_channels,
     int bitrate_kbps,
-    int mode
+    int mode,
+    int reset_frame
 ) {
     if (num_channels != 1 && num_channels != 2) {
+        return NULL;
+    }
+    if (reset_frame < 0) {
         return NULL;
     }
 
@@ -41,6 +45,12 @@ FlameEncoder *flame_encoder_create(
     /* ストリーミング先頭に不要な Xing/Info VBR ヘッダや ID3 タグを書かず純粋な CBR フレームにする */
     lame_set_bWriteVbrTag(gfp, 0);
     lame_set_write_id3tag_automatic(gfp, 0);
+    if (reset_frame > 0) {
+        if (lame_set_flame_option(gfp, "reset_frame", (double)reset_frame) < 0) {
+            lame_close(gfp);
+            return NULL;
+        }
+    }
 
     if (lame_init_params(gfp) < 0) {
         lame_close(gfp);

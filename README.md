@@ -6,7 +6,7 @@ WebAssembly build of [FLAME](https://github.com/marcoarment/flame), Forecast's p
 
 - Standard CBR MP3 output powered by FLAME's podcast-tuned quantizer and 48-frame lookahead
 - Compiled with WebAssembly SIMD128 (`-msimd128`)
-- Streaming (`FlameEncoder`) and one-shot (`encodeFloat32` / `encodeInt16`) TypeScript APIs
+- Streaming (`FlameEncoder`), one-shot (`encodeFloat32` / `encodeInt16`), and parallel Worker pool (`createFlamePool`) TypeScript APIs
 - Works in browsers, Web Workers, and Node.js
 - Ships `flame.wasm` as a standalone binary (not inlined into the JS bundle)
 
@@ -41,6 +41,25 @@ import flameWasmUrl from "flame-wasm/flame.wasm?url";
 import { loadFlame } from "flame-wasm";
 
 const flame = await loadFlame({ wasmUrl: flameWasmUrl });
+```
+
+### Parallel encoding (Web Workers / Node.js Worker Threads)
+
+For long audio files, `createFlamePool` splits PCM into independent segments using FLAME's `reset_frame` bit-reservoir reset, encodes them across workers, and concatenates the MP3 frames seamlessly:
+
+```ts
+import { createFlamePool } from "flame-wasm";
+
+const pool = await createFlamePool({ concurrency: 4 });
+try {
+  const mp3 = await pool.encodeFloat32(leftPcm, rightPcm, {
+    sampleRate: 44100,
+    channels: 2,
+    bitrateKbps: 64,
+  });
+} finally {
+  await pool.close();
+}
 ```
 
 ## Building from source
