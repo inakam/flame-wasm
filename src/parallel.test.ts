@@ -1,6 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createFlamePool, type Flame, type FlameEncoderOptions, type FlamePool, loadFlame } from "./index.js";
+import {
+  createFlamePool,
+  encodeFloat32Parallel,
+  encodeInt16Parallel,
+  type Flame,
+  type FlameEncoderOptions,
+  type FlamePool,
+  loadFlame,
+} from "./index.js";
 import { MPEG1_SAMPLES_PER_FRAME, planSegments } from "./segments.js";
 
 const WORKER_URL = new URL("../dist/worker.js", import.meta.url);
@@ -309,11 +317,153 @@ describe("FlamePool (並列 MP3 エンコード)", () => {
         bitrateKbps: 64,
       });
       const summary = parseMp3Frames(mp3);
-      expect(summary.sampleRate).toBe(48000);
-      expect(summary.bitrateKbps).toBe(64);
-      expect(summary.channelMode).toBe("mono");
+      expect(summary).toEqual({
+        frameCount: summary.frameCount,
+        sampleRate: 48000,
+        bitrateKbps: 64,
+        channelMode: "mono",
+      });
     } finally {
       await distPool.close();
     }
+  });
+
+  it('concurrency: "auto" を明示指定して createFlamePool を作成・エンコードできる', async () => {
+    const autoPool = await createFlamePool({ concurrency: "auto", workerUrl: WORKER_URL });
+    try {
+      expect(autoPool.concurrency).toBeGreaterThanOrEqual(1);
+      expect(autoPool.concurrency).toBeLessThanOrEqual(8);
+      expect(autoPool.activeWorkerCount).toBe(0);
+
+      const samples = generateSineFloat32(48000, 6, 440);
+      const mp3 = await autoPool.encodeFloat32(samples, undefined, {
+        sampleRate: 48000,
+        channels: 1,
+        bitrateKbps: 64,
+      });
+      const singleMp3 = flame.encodeFloat32(samples, undefined, {
+        sampleRate: 48000,
+        channels: 1,
+        bitrateKbps: 64,
+      });
+      expect(parseMp3Frames(mp3)).toEqual(parseMp3Frames(singleMp3));
+    } finally {
+      await autoPool.close();
+    }
+  });
+
+  it.each([
+    { name: "0", concurrency: 0 },
+    { name: "負数 (-1)", concurrency: -1 },
+    { name: "小数 (1.5)", concurrency: 1.5 },
+  ])("不正な concurrency ($name) では RangeError を投げる", async ({ concurrency }) => {
+    await expect(createFlamePool({ concurrency, workerUrl: WORKER_URL })).rejects.toThrow(RangeError);
+    await expect(
+      encodeFloat32Parallel(new Float32Array(0), undefined, {
+        sampleRate: 48000,
+        channels: 1,
+        bitrateKbps: 64,
+        concurrency,
+        workerUrl: WORKER_URL,
+      }),
+    ).rejects.toThrow(RangeError);
+  });
+
+  it("Worker を必要数だけ遅延起動し、後続エンコードで再利用して close で解放する", async () => {
+    const lazyPool = await createFlamePool({ concurrency: 4, workerUrl: WORKER_URL });
+    const options: FlameEncoderOptions = { sampleRate: 44100, channels: 2, bitrateKbps: 64 };
+    try {
+      expect(lazyPool.activeWorkerCount).toBe(0);
+
+      // 空入力では Worker を起動しない
+      expect(await lazyPool.encodeFloat32(new Float32Array(0), new Float32Array(0), options)).toEqual(
+        new Uint8Array(0),
+      );
+      expect(lazyPool.activeWorkerCount).toBe(0);
+
+      // 1 秒音声（1 セグメント）では 1 Worker のみ起動する
+      const shortLeft = generateSineFloat32(44100, 1, 440);
+      const shortRight = generateSineFloat32(44100, 1, 660);
+      expect(planSegments(shortLeft.length, lazyPool.concurrency, options).length).toBe(1);
+      await lazyPool.encodeFloat32(shortLeft, shortRight, options);
+      expect(lazyPool.activeWorkerCount).toBe(1);
+
+      // 10 秒音声（4 セグメント）では最大 4 Worker まで増え、以降のエンコードで再利用する
+      const longLeft = generateSineFloat32(44100, 10, 440);
+      const longRight = generateSineFloat32(44100, 10, 660);
+      expect(planSegments(longLeft.length, lazyPool.concurrency, options).length).toBe(4);
+      await lazyPool.encodeFloat32(longLeft, longRight, options);
+      expect(lazyPool.activeWorkerCount).toBe(4);
+
+      await lazyPool.encodeFloat32(longLeft, longRight, options);
+      expect(lazyPool.activeWorkerCount).toBe(4);
+    } finally {
+      await lazyPool.close();
+    }
+    expect(lazyPool.activeWorkerCount).toBe(0);
+  });
+
+  it("ワンショット並列エンコード (encodeFloat32Parallel / encodeInt16Parallel) が close 不要で動作する", async () => {
+    const encoderOptions: FlameEncoderOptions = { sampleRate: 44100, channels: 2, bitrateKbps: 64 };
+
+    const leftF32 = generateSineFloat32(44100, 10, 440);
+    const rightF32 = generateSineFloat32(44100, 10, 660);
+    const singleF32 = flame.encodeFloat32(leftF32, rightF32, encoderOptions);
+    const parallelF32 = await encodeFloat32Parallel(leftF32, rightF32, {
+      ...encoderOptions,
+      concurrency: "auto",
+      workerUrl: WORKER_URL,
+    });
+    expect(parseMp3Frames(parallelF32)).toEqual(parseMp3Frames(singleF32));
+    if (ffmpegAvailable) {
+      const singlePcm = decodeMp3WithFfmpeg(singleF32, 2);
+      const parallelPcm = decodeMp3WithFfmpeg(parallelF32, 2);
+      expect(parallelPcm.length).toBe(singlePcm.length);
+      expect(computeRmsDiff(singlePcm, parallelPcm)).toBeLessThan(0.01);
+    }
+
+    const leftI16 = generateSineInt16(44100, 10, 440);
+    const rightI16 = generateSineInt16(44100, 10, 660);
+    const singleI16 = flame.encodeInt16(leftI16, rightI16, encoderOptions);
+    const parallelI16 = await encodeInt16Parallel(leftI16, rightI16, {
+      ...encoderOptions,
+      concurrency: 4,
+      workerUrl: WORKER_URL,
+    });
+    expect(parseMp3Frames(parallelI16)).toEqual(parseMp3Frames(singleI16));
+    if (ffmpegAvailable) {
+      const singlePcm = decodeMp3WithFfmpeg(singleI16, 2);
+      const parallelPcm = decodeMp3WithFfmpeg(parallelI16, 2);
+      expect(parallelPcm.length).toBe(singlePcm.length);
+      expect(computeRmsDiff(singlePcm, parallelPcm)).toBeLessThan(0.01);
+    }
+  });
+
+  it("ワンショット並列エンコードは空入力で空の Uint8Array を返す", async () => {
+    const options = {
+      sampleRate: 48000 as const,
+      channels: 1 as const,
+      bitrateKbps: 64 as const,
+      workerUrl: WORKER_URL,
+    };
+    expect(await encodeFloat32Parallel(new Float32Array(0), undefined, options)).toEqual(new Uint8Array(0));
+    expect(await encodeInt16Parallel(new Int16Array(0), undefined, options)).toEqual(new Uint8Array(0));
+  });
+
+  it("ビルド済み dist/index.js の encodeFloat32Parallel は workerUrl 省略で動作する", async () => {
+    const distModulePath = new URL("../dist/index.js", import.meta.url).href;
+    const distModule = (await import(distModulePath)) as typeof import("./index.js");
+    const samples = generateSineFloat32(48000, 6, 440);
+    const singleMp3 = flame.encodeFloat32(samples, undefined, {
+      sampleRate: 48000,
+      channels: 1,
+      bitrateKbps: 64,
+    });
+    const parallelMp3 = await distModule.encodeFloat32Parallel(samples, undefined, {
+      sampleRate: 48000,
+      channels: 1,
+      bitrateKbps: 64,
+    });
+    expect(parseMp3Frames(parallelMp3)).toEqual(parseMp3Frames(singleMp3));
   });
 });

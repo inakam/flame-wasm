@@ -311,5 +311,13 @@ export async function loadFlame(options: LoadFlameOptions = {}): Promise<Flame> 
   return new Flame(module);
 }
 
-export { createFlamePool, FlamePool, type FlamePoolOptions } from "./parallel.js";
+export {
+  createFlamePool,
+  encodeFloat32Parallel,
+  encodeInt16Parallel,
+  type FlameConcurrency,
+  FlamePool,
+  type FlamePoolOptions,
+  type ParallelEncodeOptions,
+} from "./parallel.js";
 export { planSegments, type SegmentPlan } from "./segments.js";
