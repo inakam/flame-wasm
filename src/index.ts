@@ -314,10 +314,16 @@ export async function loadFlame(options: LoadFlameOptions = {}): Promise<Flame> 
 export {
   createFlamePool,
   encodeFloat32Parallel,
+  encodeFloat32SourceParallel,
   encodeInt16Parallel,
+  encodeInt16SourceParallel,
   type FlameConcurrency,
   FlamePool,
+  type FlamePoolEncodeOptions,
   type FlamePoolOptions,
   type ParallelEncodeOptions,
+  type ParallelEncodeProgress,
+  type PcmRangeReader,
+  type PcmRangeResult,
 } from "./parallel.js";
-export { planSegments, type SegmentPlan } from "./segments.js";
+export { DEFAULT_MAX_SEGMENT_FRAMES, planSegments, type SegmentPlan } from "./segments.js";

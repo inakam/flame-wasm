@@ -3,11 +3,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createFlamePool,
   encodeFloat32Parallel,
+  encodeFloat32SourceParallel,
   encodeInt16Parallel,
+  encodeInt16SourceParallel,
   type Flame,
   type FlameEncoderOptions,
   type FlamePool,
   loadFlame,
+  type ParallelEncodeProgress,
 } from "./index.js";
 import { MPEG1_SAMPLES_PER_FRAME, planSegments } from "./segments.js";
 
@@ -465,5 +468,126 @@ describe("FlamePool (並列 MP3 エンコード)", () => {
       bitrateKbps: 64,
     });
     expect(parseMp3Frames(parallelMp3)).toEqual(parseMp3Frames(singleMp3));
+  });
+
+  it("Pull 型並列エンコードは同時読み込み数を concurrency 以下に抑え、一括並列と同一の MP3 を出力し、onProgress を通知する", async () => {
+    const sampleRate = 48000 as const;
+    const samples = generateSineInt16(sampleRate, 12, 440);
+    const maxSegmentFrames = 100;
+    const concurrency = 2;
+
+    const arrayResult = await encodeInt16Parallel(samples, undefined, {
+      sampleRate,
+      channels: 1,
+      bitrateKbps: 64,
+      concurrency,
+      maxSegmentFrames,
+      workerUrl: WORKER_URL,
+    });
+
+    let activeReads = 0;
+    let peakActiveReads = 0;
+    let readCalls = 0;
+    const progresses: ParallelEncodeProgress[] = [];
+
+    const sourceResult = await encodeInt16SourceParallel(
+      samples.length,
+      async (start, end) => {
+        activeReads++;
+        readCalls++;
+        if (activeReads > peakActiveReads) peakActiveReads = activeReads;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        const slice = samples.slice(start, end);
+        activeReads--;
+        return { left: slice };
+      },
+      {
+        sampleRate,
+        channels: 1,
+        bitrateKbps: 64,
+        concurrency,
+        maxSegmentFrames,
+        workerUrl: WORKER_URL,
+        onProgress: (p) => progresses.push(p),
+      },
+    );
+
+    const expectedSegments = planSegments(samples.length, concurrency, {
+      sampleRate,
+      channels: 1,
+      bitrateKbps: 64,
+      maxSegmentFrames,
+    }).length;
+
+    expect({
+      identicalBytes:
+        sourceResult.byteLength === arrayResult.byteLength &&
+        sourceResult.every((b, i) => b === arrayResult[i]),
+      readCalls,
+      peakWithinConcurrency: peakActiveReads <= concurrency,
+      progressCount: progresses.length,
+      lastProgress: progresses.at(-1),
+    }).toEqual({
+      identicalBytes: true,
+      readCalls: expectedSegments,
+      peakWithinConcurrency: true,
+      progressCount: expectedSegments,
+      lastProgress: {
+        completedSegments: expectedSegments,
+        totalSegments: expectedSegments,
+        ratio: 1,
+      },
+    });
+  });
+
+  it("Pull 型ステレオ Float32 並列エンコードと異常系エラー処理が正しく動作する", async () => {
+    const sampleRate = 44100 as const;
+    const left = generateSineFloat32(sampleRate, 8, 440);
+    const right = generateSineFloat32(sampleRate, 8, 660);
+
+    const single = flame.encodeFloat32(left, right, {
+      sampleRate,
+      channels: 2,
+      bitrateKbps: 80,
+    });
+    const parallel = await encodeFloat32SourceParallel(
+      left.length,
+      (start, end) => ({ left: left.slice(start, end), right: right.slice(start, end) }),
+      {
+        sampleRate,
+        channels: 2,
+        bitrateKbps: 80,
+        concurrency: 2,
+        maxSegmentFrames: 100,
+        workerUrl: WORKER_URL,
+      },
+    );
+    expect(parseMp3Frames(parallel)).toEqual(parseMp3Frames(single));
+
+    // readRange が要求と異なる長さを返したら RangeError
+    await expect(
+      encodeInt16SourceParallel(1000, () => ({ left: new Int16Array(500) }), {
+        sampleRate: 48000,
+        channels: 1,
+        bitrateKbps: 64,
+        workerUrl: WORKER_URL,
+      }),
+    ).rejects.toThrow(RangeError);
+
+    // readRange が例外を投げたらそのまま reject される
+    await expect(
+      encodeInt16SourceParallel(
+        1000,
+        async () => {
+          throw new Error("disk read failed");
+        },
+        {
+          sampleRate: 48000,
+          channels: 1,
+          bitrateKbps: 64,
+          workerUrl: WORKER_URL,
+        },
+      ),
+    ).rejects.toThrow("disk read failed");
   });
 });

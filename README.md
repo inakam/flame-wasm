@@ -58,6 +58,23 @@ const mp3 = await encodeFloat32Parallel(leftPcm, rightPcm, {
 });
 ```
 
+For long audio files stored on disk or in OPFS, `encodeInt16SourceParallel` / `encodeFloat32SourceParallel` pulls one segment at a time (default 2,500 frames ≈ 60 seconds per segment) as workers become free, keeping peak memory bounded while reporting progress:
+
+```ts
+import { encodeInt16SourceParallel } from "flame-wasm";
+
+const mp3 = await encodeInt16SourceParallel(
+  totalSamples,
+  async (start, end) => ({ left: await readPcmSlice(start, end) }),
+  {
+    sampleRate: 48000,
+    channels: 1,
+    bitrateKbps: 64,
+    onProgress: ({ ratio }) => console.log(`${Math.round(ratio * 100)}%`),
+  },
+);
+```
+
 When encoding multiple files, use `createFlamePool` to reuse workers across encodes:
 
 ```ts

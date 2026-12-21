@@ -272,4 +272,60 @@ describe("segments", () => {
       expect(() => sliceMp3Frames(stream, 3, null, false)).toThrow();
     });
   });
+
+  describe("planSegments with maxSegmentFrames", () => {
+    it("maxSegmentFrames により workerCount を超えて長尺を細分割できる", () => {
+      const plans = planSegments(400 * MPEG1_SAMPLES_PER_FRAME, 2, {
+        sampleRate: 48000,
+        channels: 1,
+        bitrateKbps: 64,
+        maxSegmentFrames: 100,
+      });
+      expect(plans).toEqual([
+        {
+          index: 0,
+          inputStartSample: 0,
+          inputEndSample: (100 + POSTROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          resetFrame: 0,
+          dropLeadingFrames: 0,
+          keepFrameCount: 100,
+        },
+        {
+          index: 1,
+          inputStartSample: (100 - PREROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          inputEndSample: (200 + POSTROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          resetFrame: PREROLL_FRAMES,
+          dropLeadingFrames: PREROLL_FRAMES,
+          keepFrameCount: 100,
+        },
+        {
+          index: 2,
+          inputStartSample: (200 - PREROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          inputEndSample: (300 + POSTROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          resetFrame: PREROLL_FRAMES,
+          dropLeadingFrames: PREROLL_FRAMES,
+          keepFrameCount: 100,
+        },
+        {
+          index: 3,
+          inputStartSample: (300 - PREROLL_FRAMES) * MPEG1_SAMPLES_PER_FRAME,
+          inputEndSample: 400 * MPEG1_SAMPLES_PER_FRAME,
+          resetFrame: PREROLL_FRAMES,
+          dropLeadingFrames: PREROLL_FRAMES,
+          keepFrameCount: null,
+        },
+      ]);
+    });
+
+    it("maxSegmentFrames が MIN_FRAMES_PER_SEGMENT 未満なら RangeError を投げる", () => {
+      expect(() =>
+        planSegments(200 * MPEG1_SAMPLES_PER_FRAME, 2, {
+          sampleRate: 48000,
+          channels: 1,
+          bitrateKbps: 64,
+          maxSegmentFrames: MIN_FRAMES_PER_SEGMENT - 1,
+        }),
+      ).toThrow(RangeError);
+    });
+  });
 });
