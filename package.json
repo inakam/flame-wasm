@@ -6,7 +6,7 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/inakam/flame-wasm.git"
+    "url": "git+https://github.com/inakam/flame-wasm.git"
   },
   "homepage": "https://github.com/inakam/flame-wasm#readme",
   "bugs": {
@@ -23,8 +23,7 @@
     "audio"
   ],
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "exports": {
     ".": {
