@@ -4,6 +4,8 @@ export const MPEG1_SAMPLES_PER_FRAME = 1152;
 export const PREROLL_FRAMES = 4;
 export const POSTROLL_FRAMES = 4;
 export const MIN_FRAMES_PER_SEGMENT = 64;
+/** Pull 型並列エンコードの既定セグメント上限（48 kHz で約 60 秒 ≒ モノラル Int16 で約 5.76 MB） */
+export const DEFAULT_MAX_SEGMENT_FRAMES = 2500;
 
 const MPEG1_BITRATES = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0] as const;
 const MPEG1_SAMPLE_RATES = [44100, 48000, 32000, 0] as const;
@@ -17,7 +19,10 @@ export interface SegmentPlan {
   readonly keepFrameCount: number | null;
 }
 
-export type SegmentPlanOptions = Pick<FlameEncoderOptions, "sampleRate" | "channels" | "bitrateKbps">;
+export type SegmentPlanOptions = Pick<FlameEncoderOptions, "sampleRate" | "channels" | "bitrateKbps"> & {
+  /** 1 セグメントあたりの最大フレーム数。指定すると長尺音声をさらに細かく分割してピークメモリを抑える */
+  maxSegmentFrames?: number;
+};
 
 /** FLAME 量子化器が有効になり reset_frame が反映される条件かどうかを判定する */
 export function supportsParallelResetFrame(options: SegmentPlanOptions): boolean {
@@ -35,17 +40,29 @@ export function planSegments(
   if (!Number.isInteger(workerCount) || workerCount < 1) {
     throw new RangeError(`workerCount は 1 以上の整数である必要があります (workerCount=${workerCount})`);
   }
+  if (options.maxSegmentFrames !== undefined) {
+    if (!Number.isInteger(options.maxSegmentFrames) || options.maxSegmentFrames < MIN_FRAMES_PER_SEGMENT) {
+      throw new RangeError(
+        `maxSegmentFrames は ${MIN_FRAMES_PER_SEGMENT} 以上の整数である必要があります (maxSegmentFrames=${options.maxSegmentFrames})`,
+      );
+    }
+  }
   if (totalSamples === 0) {
     return [];
   }
 
   const totalFrames = Math.ceil(totalSamples / MPEG1_SAMPLES_PER_FRAME);
-  const effectiveWorkers =
-    !supportsParallelResetFrame(options) || workerCount === 1
+  const maxSegmentsByLength = Math.floor(totalFrames / MIN_FRAMES_PER_SEGMENT);
+  const targetSegments =
+    options.maxSegmentFrames !== undefined
+      ? Math.max(workerCount, Math.ceil(totalFrames / options.maxSegmentFrames))
+      : workerCount;
+  const effectiveSegments =
+    !supportsParallelResetFrame(options) || (workerCount === 1 && options.maxSegmentFrames === undefined)
       ? 1
-      : Math.max(1, Math.min(workerCount, Math.floor(totalFrames / MIN_FRAMES_PER_SEGMENT)));
+      : Math.max(1, Math.min(targetSegments, maxSegmentsByLength));
 
-  if (effectiveWorkers === 1) {
+  if (effectiveSegments === 1) {
     return [
       {
         index: 0,
@@ -59,11 +76,11 @@ export function planSegments(
   }
 
   const plans: SegmentPlan[] = [];
-  for (let i = 0; i < effectiveWorkers; i++) {
-    const fStart = Math.floor((i * totalFrames) / effectiveWorkers);
-    const fEnd = Math.floor(((i + 1) * totalFrames) / effectiveWorkers);
+  for (let i = 0; i < effectiveSegments; i++) {
+    const fStart = Math.floor((i * totalFrames) / effectiveSegments);
+    const fEnd = Math.floor(((i + 1) * totalFrames) / effectiveSegments);
     const isFirst = i === 0;
-    const isLast = i === effectiveWorkers - 1;
+    const isLast = i === effectiveSegments - 1;
 
     if (isFirst) {
       plans.push({
