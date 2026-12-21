@@ -23,8 +23,9 @@ cd "$BUILD_DIR/lame"
 patch -p1 < "$ROOT/patches/flame-wasm-simd128.patch"
 chmod +x configure config.guess config.sub install-sh missing depcomp compile
 
-# ARM NEON 最適化パスを wasm_neon_shim.h / WASM SIMD128 へ落としつつ -O3 -flto で最大スループットを得る
-CFLAGS="-O3 -flto -msimd128" \
+# ARM NEON 最適化パスを wasm_neon_shim.h / WASM SIMD128 へ落とす。
+# -O3 は -O2 と同じスループットのまま wasm が約 10% 大きくなるため -O2 を使う
+CFLAGS="-O2 -flto -msimd128" \
 emconfigure ./configure \
   --host=wasm32-unknown-none \
   --disable-shared \
@@ -41,7 +42,7 @@ emmake make -j"$NCPU" -C libmp3lame
 mkdir -p "$OUT_DIR"
 
 emcc \
-  -O3 \
+  -O2 \
   -flto \
   -msimd128 \
   -I"$BUILD_DIR/lame/include" \
