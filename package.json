@@ -1,6 +1,6 @@
 {
   "name": "flame-wasm",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "WebAssembly build of FLAME (Forecast's podcast-optimized LAME MP3 encoder)",
   "license": "LGPL-2.0-or-later",
   "type": "module",
