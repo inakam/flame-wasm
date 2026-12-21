@@ -1,0 +1,37 @@
+{
+  "name": "flame-wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly build of FLAME (Forecast's podcast-optimized LAME MP3 encoder)",
+  "license": "LGPL-2.0-or-later",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/inakam/flame-wasm.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./flame.wasm": "./dist/wasm/flame.wasm"
+  },
+  "files": [
+    "dist",
+    "COPYING",
+    "README.md"
+  ],
+  "scripts": {
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "pnpm run build:wasm && pnpm run build:ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

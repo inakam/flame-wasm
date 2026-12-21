@@ -1,0 +1,3 @@
+[submodule "upstream/flame"]
+	path = upstream/flame
+	url = https://github.com/marcoarment/flame.git
